@@ -1,0 +1,7 @@
+@startuml diagram
+
+class MainActivity {
+
+}
+
+@enduml
