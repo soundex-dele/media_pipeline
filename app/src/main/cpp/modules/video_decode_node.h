@@ -47,6 +47,8 @@ public:
 
     Port<VideoFrame> *getOutputPort();
 
+    Port<EncodedFrame> *getInputPort();
+
 private:
     void onData(std::shared_ptr<EncodedFrame> data) override;
     

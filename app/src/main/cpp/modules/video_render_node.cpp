@@ -7,8 +7,8 @@ VideoRenderNode::VideoRenderNode() : NodeBase("VideoRenderNode"),
                                      inputPort(this, true, "VideoRendererNodeInput") {
     LOGD("VideoRenderNode constructor");
     nativeWindow = nullptr;
-    videoWidth = 1920;
-    videoHeight = 1080;
+    videoWidth = 1280;
+    videoHeight = 720;
 
     // 初始化OpenGL ES相关成员变量
     eglDisplay = EGL_NO_DISPLAY;
@@ -16,18 +16,22 @@ VideoRenderNode::VideoRenderNode() : NodeBase("VideoRenderNode"),
     eglContext = EGL_NO_CONTEXT;
     program = 0;
     vbo = 0;
+    
+    // 初始化YUV纹理ID
+    yTexture = 0;
+    uTexture = 0;
+    vTexture = 0;
 }
 
 VideoRenderNode::~VideoRenderNode() {
     LOGD("VideoRenderNode destructor");
     release();
-    inputPort.setDataSink(nullptr);
 }
 
 bool VideoRenderNode::init() {
     LOGD("Initializing video renderer");
     // 初始化视频渲染器
-    inputPort.setDataSink(shared_from_this());
+    inputPort.setDataSink(this);
     return true;
 }
 
@@ -100,49 +104,45 @@ bool VideoRenderNode::initEGL() {
 }
 
 void VideoRenderNode::start() {
-    LOGD("Starting video renderer");
-    task_queue_->postTask([this]() {
-        // 初始化EGL
-        if (nativeWindow && !initEGL()) {
+    LOGD("VideoRenderNode started");
+    
+    // 在EGL线程中初始化OpenGL ES环境和着色器程序
+    std::function<void()> task = [this]() {
+        if (!initEGL()) {
             LOGE("Failed to initialize EGL");
             return;
         }
 
-        // 设置视口
-        if (videoWidth > 0 && videoHeight > 0) {
-            glViewport(0, 0, videoWidth, videoHeight);
-        }
-
-        // 定义三角形的顶点数据（位置和颜色）
-        // 每个顶点包含3个位置坐标和3个颜色坐标（RGB）
-        float triangleVertices[] = {
-                // 位置        // 颜色
-                0.0f, 0.5f, 0.0f, 1.0f, 0.0f, 0.0f,  // 顶部（红色）
-                -0.5f, -0.5f, 0.0f, 0.0f, 1.0f, 0.0f,  // 左下角（绿色）
-                0.5f, -0.5f, 0.0f, 0.0f, 0.0f, 1.0f   // 右下角（蓝色）
-        };
-
-        // 创建顶点缓冲区对象
-        glGenBuffers(1, &vbo);
-        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(triangleVertices), triangleVertices, GL_STATIC_DRAW);
-
-        // 定义顶点着色器源代码
+        // 定义YUV渲染的顶点着色器源代码
         const char *vertexShaderSource =
                 "attribute vec4 a_Position;\n"
-                "attribute vec4 a_Color;\n"
-                "varying vec4 v_Color;\n"
+                "attribute vec2 a_TexCoord;\n"
+                "varying vec2 v_TexCoord;\n"
                 "void main() {\n"
                 "    gl_Position = a_Position;\n"
-                "    v_Color = a_Color;\n"
+                "    v_TexCoord = a_TexCoord;\n"
                 "}";
 
-        // 定义片段着色器源代码
+        // 定义YUV渲染的片段着色器源代码（YUV420P转RGB）
         const char *fragmentShaderSource =
                 "precision mediump float;\n"
-                "varying vec4 v_Color;\n"
+                "uniform sampler2D yTexture;\n"
+                "uniform sampler2D uTexture;\n"
+                "uniform sampler2D vTexture;\n"
+                "varying vec2 v_TexCoord;\n"
                 "void main() {\n"
-                "    gl_FragColor = v_Color;\n"
+                "    // 获取YUV分量\n"
+                "    float y = texture2D(yTexture, v_TexCoord).r;\n"
+                "    float u = texture2D(uTexture, v_TexCoord).r - 0.5;\n"
+                "    float v = texture2D(vTexture, v_TexCoord).r - 0.5;\n"
+                "    \n"
+                "    // YUV转RGB转换公式\n"
+                "    float r = y + 1.402 * v;\n"
+                "    float g = y - 0.344 * u - 0.714 * v;\n"
+                "    float b = y + 1.772 * u;\n"
+                "    \n"
+                "    // 输出RGB颜色\n"
+                "    gl_FragColor = vec4(r, g, b, 1.0);\n"
                 "}";
 
         // 创建着色器程序
@@ -152,12 +152,45 @@ void VideoRenderNode::start() {
             return;
         }
 
-        // 使用着色器程序
         glUseProgram(program);
 
-    });
+        // 获取位置和纹理坐标属性的位置
+        GLint positionAttr = glGetAttribLocation(program, "a_Position");
+        GLint texCoordAttr = glGetAttribLocation(program, "a_TexCoord");
+        if (positionAttr == -1 || texCoordAttr == -1) {
+            LOGE("Failed to get attribute locations");
+            glDeleteProgram(program);
+            program = 0;
+            return;
+        }
 
-    LOGD("Video renderer started successfully");
+        // 定义全屏矩形的顶点数据（位置和纹理坐标）
+        float vertices[] = {
+                // 位置        // 纹理坐标
+                1.0f,  1.0f,  1.0f, 1.0f,
+                1.0f, -1.0f,  1.0f, 0.0f,
+               -1.0f,  1.0f,  0.0f, 1.0f,
+               -1.0f, -1.0f,  0.0f, 0.0f
+        };
+
+        // 创建顶点缓冲区对象
+        glGenBuffers(1, &vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+
+        // 设置属性指针
+        glVertexAttribPointer(positionAttr, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+        glEnableVertexAttribArray(positionAttr);
+
+        glVertexAttribPointer(texCoordAttr, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+        glEnableVertexAttribArray(texCoordAttr);
+
+        // 创建YUV纹理
+        glGenTextures(1, &yTexture);
+        glGenTextures(1, &uTexture);
+        glGenTextures(1, &vTexture);
+    };
+    task_queue_->postTask(task);
 }
 
 void VideoRenderNode::stop() {
@@ -178,6 +211,20 @@ void VideoRenderNode::releaseEGL() {
     if (vbo) {
         glDeleteBuffers(1, &vbo);
         vbo = 0;
+    }
+
+    // 删除YUV纹理
+    if (yTexture) {
+        glDeleteTextures(1, &yTexture);
+        yTexture = 0;
+    }
+    if (uTexture) {
+        glDeleteTextures(1, &uTexture);
+        uTexture = 0;
+    }
+    if (vTexture) {
+        glDeleteTextures(1, &vTexture);
+        vTexture = 0;
     }
 
     // 释放EGL上下文和表面
@@ -214,6 +261,7 @@ void VideoRenderNode::release() {
     nativeWindow = nullptr;
     videoWidth = 0;
     videoHeight = 0;
+    inputPort.setDataSink(nullptr);
 }
 
 void VideoRenderNode::setNativeWindow(ANativeWindow *window) {
@@ -334,6 +382,7 @@ void VideoRenderNode::setVideoSize(int width, int height) {
     // 如果EGL已经初始化，更新视口
     if (eglDisplay != EGL_NO_DISPLAY) {
         glViewport(0, 0, width, height);
+        LOGD("Viewport updated to %dx%d", width, height);
     }
 }
 
@@ -346,49 +395,75 @@ void VideoRenderNode::onData(std::shared_ptr<VideoFrame> data) {
 
 void VideoRenderNode::processFrame(std::shared_ptr<VideoFrame> data) {
     // 检查EGL和着色器程序是否已经初始化
-    if (eglDisplay == EGL_NO_DISPLAY || program == 0 || vbo == 0) {
+    if (eglDisplay == EGL_NO_DISPLAY || program == 0) {
         LOGE("EGL or shader program not initialized");
         return;
     }
-
+    // 首次初始化YUV纹理和着色器
+    if (yTexture == 0) {
+        glGenTextures(1, &yTexture);
+        glGenTextures(1, &uTexture);
+        glGenTextures(1, &vTexture);
+    }
+    // 顶点数据（全屏矩形，带纹理坐标）
+    GLfloat vertices[] = {
+        // 位置(x, y)   // 纹理坐标(u, v)
+        -1.0f, -1.0f,   0.0f, 1.0f,
+         1.0f, -1.0f,   1.0f, 1.0f,
+        -1.0f,  1.0f,   0.0f, 0.0f,
+         1.0f,  1.0f,   1.0f, 0.0f
+    };
+    // 创建VBO
+    GLuint vbo_local = 0;
+    glGenBuffers(1, &vbo_local);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_local);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
     // 使用着色器程序
     glUseProgram(program);
-
-    // 绑定顶点缓冲区
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-
-    // 获取着色器属性位置
-    GLint positionHandle = glGetAttribLocation(program, "a_Position");
-    GLint colorHandle = glGetAttribLocation(program, "a_Color");
-
-    // 启用属性
-    glEnableVertexAttribArray(positionHandle);
-    glEnableVertexAttribArray(colorHandle);
-
-    // 设置顶点属性指针
-    // 每个顶点有6个float值（3个位置，3个颜色），每个float占4字节
-    int stride = 6 * sizeof(float);
-
-    // 设置位置属性（偏移量为0）
-    glVertexAttribPointer(positionHandle, 3, GL_FLOAT, GL_FALSE, stride, (void *) 0);
-
-    // 设置颜色属性（偏移量为3个float，即12字节）
-    glVertexAttribPointer(colorHandle, 3, GL_FLOAT, GL_FALSE, stride, (void *) (3 * sizeof(float)));
-
-    // 清屏（黑色背景）
+    // 设置顶点属性
+    GLint posLoc = glGetAttribLocation(program, "a_Position");
+    GLint texLoc = glGetAttribLocation(program, "a_TexCoord");
+    glEnableVertexAttribArray(posLoc);
+    glEnableVertexAttribArray(texLoc);
+    glVertexAttribPointer(posLoc, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), (void*)0);
+    glVertexAttribPointer(texLoc, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), (void*)(2 * sizeof(GLfloat)));
+    // 清屏
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-
-    // 绘制三角形（3个顶点）
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-
+    // 拆分YUV数据
+    int w = data->width;
+    int h = data->height;
+    uint8_t* yData = data->data;
+    uint8_t* uData = yData + w * h;
+    uint8_t* vData = uData + (w * h) / 4;
+    // 上传Y分量
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, yTexture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, w, h, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, yData);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glUniform1i(glGetUniformLocation(program, "yTexture"), 0);
+    // 上传U分量
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, uTexture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, w/2, h/2, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, uData);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glUniform1i(glGetUniformLocation(program, "uTexture"), 1);
+    // 上传V分量
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, vTexture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, w/2, h/2, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, vData);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glUniform1i(glGetUniformLocation(program, "vTexture"), 2);
+    // 绘制全屏矩形
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     // 禁用属性
-    glDisableVertexAttribArray(positionHandle);
-    glDisableVertexAttribArray(colorHandle);
-
-    // 解绑缓冲区
+    glDisableVertexAttribArray(posLoc);
+    glDisableVertexAttribArray(texLoc);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
-
+    glDeleteBuffers(1, &vbo_local);
     // 交换缓冲区，显示渲染结果
     if (!eglSwapBuffers(eglDisplay, eglSurface)) {
         LOGE("Failed to swap EGL buffers");

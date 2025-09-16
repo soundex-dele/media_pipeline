@@ -4,9 +4,12 @@
 #include <android/native_window_jni.h>
 #include "media_pipeline/media_pipeline.h"
 #include "player/video_player.h"
+#include "modules/video_capture_node.h"
 #include "modules/video_decode_node.h"
 #include "modules/video_render_node.h"
+#include "modules/yuv_dump_node.h"
 #include "pipeline/logger.h"
+#include "encoded_frame_dump_node.h"
 
 // 函数声明
 jint JNI_OnLoad(JavaVM* vm, void* reserved);
@@ -28,8 +31,11 @@ extern "C" JNIEXPORT void JNICALL releaseVideoPlayerNative(JNIEnv* env, jobject)
 static VideoPlayer* g_videoPlayer = nullptr;
 static ANativeWindow* g_nativeWindow = nullptr;
 static MediaPipeline* g_mediaPipeline = nullptr;
+static std::shared_ptr<VideoCaptureNode> g_videoCaptureNode = nullptr;
 static std::shared_ptr<VideoDecodeNode> g_videoDecoderNode = nullptr;
 static std::shared_ptr<VideoRenderNode> g_videoRendererNode = nullptr;
+static std::shared_ptr<YUVDumpNode> g_yuvDumpNode = nullptr;
+static std::shared_ptr<EncodedFrameDumpNode> g_encodedDumpNode = nullptr;
 
 // JNI方法注册表
 static JNINativeMethod g_methods[] = {
@@ -222,6 +228,11 @@ setSurfaceNative(
         g_mediaPipeline = new MediaPipeline();
     }
     // 创建视频解码节点
+    if (g_videoCaptureNode == nullptr) {
+        g_videoCaptureNode = std::make_shared<VideoCaptureNode>();
+        g_videoCaptureNode->init();
+    }
+    // 创建视频解码节点
     if (g_videoDecoderNode == nullptr) {
         g_videoDecoderNode = std::make_shared<VideoDecodeNode>();
         g_videoDecoderNode->init();
@@ -231,10 +242,30 @@ setSurfaceNative(
         g_videoRendererNode = std::make_shared<VideoRenderNode>();
         g_videoRendererNode->init();
     }
+    
+    // 创建YUV数据保存节点
+    if (g_yuvDumpNode == nullptr) {
+        g_yuvDumpNode = std::make_shared<YUVDumpNode>();
+        g_yuvDumpNode->init();
+    }
+
+    if (g_encodedDumpNode == nullptr) {
+        g_encodedDumpNode = std::make_shared<EncodedFrameDumpNode>();
+        g_encodedDumpNode->init();
+    }
+    
     // 将节点添加到媒体管道
+    g_mediaPipeline->addNode(g_videoCaptureNode);
     g_mediaPipeline->addNode(g_videoDecoderNode);
     g_mediaPipeline->addNode(g_videoRendererNode);
+    g_mediaPipeline->addNode(g_yuvDumpNode);
+    g_mediaPipeline->addNode(g_encodedDumpNode);
+
+    // 连接节点
+    g_videoCaptureNode->getOutputPort()->connect(g_videoDecoderNode->getInputPort());
+//    g_videoCaptureNode->getOutputPort()->connect(g_encodedDumpNode->getInputPort());
     g_videoDecoderNode->getOutputPort()->connect(g_videoRendererNode->getInputPort());
+//    g_videoDecoderNode->getOutputPort()->connect(g_yuvDumpNode->getInputPort());
 
     // 创建新的本地窗口
     if (surface != nullptr) {
@@ -296,9 +327,10 @@ releaseVideoPlayerNative(
         LOGD("Media pipeline released");
     }
 
-    // 释放解码节点和渲染节点（通过智能指针自动管理）
+    // 释放解码节点、渲染节点和YUV保存节点（通过智能指针自动管理）
     g_videoDecoderNode = nullptr;
     g_videoRendererNode = nullptr;
+    g_yuvDumpNode = nullptr;
     LOGD("Video nodes released");
 
     // 释放视频播放器
@@ -310,4 +342,81 @@ releaseVideoPlayerNative(
 
     // 释放窗口
     releaseSurfaceNative(env, nullptr);
+}
+
+extern "C" JNIEXPORT void JNICALL
+enableYUVDump(
+        JNIEnv* env,
+        jobject /* this */) {
+    if (g_yuvDumpNode == nullptr) {
+        LOGE("YUV dump node not initialized");
+        return;
+    }
+
+    LOGD("Enabling YUV data dump");
+    g_yuvDumpNode->start();
+}
+
+extern "C" JNIEXPORT void JNICALL
+disableYUVDump(
+        JNIEnv* env,
+        jobject /* this */) {
+    if (g_yuvDumpNode == nullptr) {
+        LOGE("YUV dump node not initialized");
+        return;
+    }
+
+    LOGD("Disabling YUV data dump");
+    g_yuvDumpNode->stop();
+}
+
+extern "C" JNIEXPORT void JNICALL
+setYUVOutputPath(
+        JNIEnv* env,
+        jobject /* this */,
+        jstring path) {
+    if (g_yuvDumpNode == nullptr) {
+        LOGE("YUV dump node not initialized");
+        return;
+    }
+
+    const char* filePath = env->GetStringUTFChars(path, nullptr);
+    if (filePath == nullptr) {
+        LOGE("Failed to get output file path");
+        return;
+    }
+
+    LOGD("Setting YUV output file path: %s", filePath);
+    g_yuvDumpNode->setOutputFilePath(filePath);
+    
+    env->ReleaseStringUTFChars(path, filePath);
+}
+
+extern "C" JNIEXPORT void JNICALL
+setSaveOneFrame(
+        JNIEnv* env,
+        jobject /* this */,
+        jboolean saveOneFrame) {
+    if (g_yuvDumpNode == nullptr) {
+        LOGE("YUV dump node not initialized");
+        return;
+    }
+
+    bool saveOne = (saveOneFrame == JNI_TRUE);
+    LOGD("Setting save one frame: %d", saveOne);
+    g_yuvDumpNode->setSaveOneFrame(saveOne);
+}
+
+extern "C" JNIEXPORT void JNICALL
+setMaxDumpFrames(
+        JNIEnv* env,
+        jobject /* this */,
+        jint maxFrames) {
+    if (g_yuvDumpNode == nullptr) {
+        LOGE("YUV dump node not initialized");
+        return;
+    }
+
+    LOGD("Setting max dump frames: %d", maxFrames);
+    g_yuvDumpNode->setMaxFrames(maxFrames);
 }

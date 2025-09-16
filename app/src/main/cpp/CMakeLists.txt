@@ -34,12 +34,16 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
         media_pipeline/media_pipeline.cpp
         player/video_player.cpp
         # 视频解码和渲染相关源文件
+        modules/encoded_frame_dump_node.cpp
+        modules/video_capture_node.cpp
+        modules/yuv_dump_node.cpp
         modules/video_decode_node.cpp
         modules/video_render_node.cpp)
 
 
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/utoolkit/task_queue/include)
+        ${CMAKE_CURRENT_SOURCE_DIR}/utoolkit/task_queue/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/utoolkit/third_party/ffmpeg/include)
 
 
 # 指定包含目录，确保能够找到头文件
@@ -51,15 +55,22 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/modules
         ${CMAKE_CURRENT_SOURCE_DIR}/player)
 
+target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/utoolkit/third_party/ffmpeg/lib)
 # Specifies libraries CMake should link to your target library. You
 # can link libraries from various origins, such as libraries defined in this
 # build script, prebuilt third-party libraries, or Android system libraries.
 target_link_libraries(${CMAKE_PROJECT_NAME}
+        avcodec
+        avdevice
+        avfilter
+        avformat
+        avutil
+        swscale
+        swresample
         # List libraries link to the target library
         android
         log
         mediandk
-        # Link utoolkit libraries
         egl
         GLESv2
-        utoolkit_task_queue)
+        utoolkit)

@@ -47,7 +47,7 @@ public:
     const std::string& getName() const { return name_; }
     void setName(const std::string& portName) { name_ = portName; }
     const bool isInput() const { return isInput_; }
-    void setDataSink(std::shared_ptr<DataSink> sink);
+    void setDataSink(DataSink* sink);
 
 private:
     mutable std::mutex mutex_;
@@ -55,7 +55,7 @@ private:
     bool isInput_;
     std::vector<Port<T>*> connections_;
     std::string name_;
-    std::shared_ptr<DataSink> dataSink_;
+    DataSink* dataSink_;
 };
 
 class IPipeline {
@@ -79,6 +79,14 @@ struct VideoFrame {
     int64_t timestamp; // 时间戳
 };
 
+enum VideoCodeType {
+    VIDEO_CODEC_H264 = 1,
+    VIDEO_CODEC_H265 = 2,
+    VIDEO_CODEC_VP8  = 3,
+    VIDEO_CODEC_VP9  = 4,
+    VIDEO_CODEC_AV1  = 5
+};
+
 struct EncodedFrame {
     uint8_t* data;
     uint32_t size;
@@ -86,6 +94,7 @@ struct EncodedFrame {
     int height;
     int format; // 像素格式
     int64_t timestamp; // 时间戳
+    VideoCodeType codecType; // 编码类型
 };
 
 

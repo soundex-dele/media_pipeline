@@ -36,7 +36,7 @@ bool VideoDecodeNode::init() {
     LOGD("Initializing video decoder");
 
     // 设置输入端口的数据接收器
-    inputPort.setDataSink(shared_from_this());
+    inputPort.setDataSink(this);
 
     // 初始化默认参数
     width = 1280;
@@ -49,11 +49,6 @@ bool VideoDecodeNode::init() {
 void VideoDecodeNode::start() {
     LOGD("Starting video decoder");
 
-    // 初始化MediaCodec
-    if (!initMediaCodec()) {
-        LOGE("Failed to initialize MediaCodec");
-        return;
-    }
 }
 
 void VideoDecodeNode::stop() {
@@ -101,6 +96,7 @@ void VideoDecodeNode::release() {
     height = 0;
     duration = 0;
     videoPath.clear();
+    inputPort.setDataSink(nullptr);
 }
 
 void VideoDecodeNode::setVideoPath(const std::string &path) {
@@ -144,6 +140,10 @@ Port<VideoFrame> *VideoDecodeNode::getOutputPort() {
     return &outputPort;
 }
 
+Port<EncodedFrame> *VideoDecodeNode::getInputPort() {
+    return &inputPort;
+}
+
 void VideoDecodeNode::onData(std::shared_ptr<EncodedFrame> frame) {
     LOGD("Received encoded frame: size=%zu, timestamp=%lld", frame->size, frame->timestamp);
 
@@ -152,6 +152,21 @@ void VideoDecodeNode::onData(std::shared_ptr<EncodedFrame> frame) {
         return;
     }
     task_queue_->postTask([this, frame]() {
+        if (!mediaCodec) {
+            // 初始化MediaCodec
+            if (frame->codecType == VideoCodeType::VIDEO_CODEC_H264) {
+                codecName = "video/avc";
+            } else if (frame->codecType == VideoCodeType::VIDEO_CODEC_H265) {
+                codecName = "video/hevc";
+            } else {
+                LOGE("Unsupported codec type: %d", frame->codecType);
+                return;
+            }
+            if (!initMediaCodec()) {
+                LOGE("Failed to initialize MediaCodec");
+                return;
+            }
+        }
         processFrame(frame);
     });
 
@@ -193,6 +208,7 @@ bool VideoDecodeNode::initMediaCodec() {
         AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, codecName.c_str());
         AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_WIDTH, width);
         AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_HEIGHT, height);
+        AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_COLOR_FORMAT, 19);
 
         // 设置CSD数据
         if (csd0 && csd0Size > 0) {
@@ -299,11 +315,15 @@ void VideoDecodeNode::processFrame(std::shared_ptr<EncodedFrame> frame) {
         // 获取输出缓冲区的数据
         size_t outputSize;
         uint8_t *outputBuffer = AMediaCodec_getOutputBuffer(codec, outputBufferId, &outputSize);
+        AMediaFormat* format = AMediaCodec_getOutputFormat(codec);
+        int colorFormat = 0;
+        AMediaFormat_getInt32(format, AMEDIAFORMAT_KEY_COLOR_FORMAT, &colorFormat);
 
         if (outputBuffer && (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) == 0) {
             // 创建VideoFrame对象
             auto videoFrame = std::make_shared<VideoFrame>();
-            memcpy(videoFrame->data, outputBuffer, info.size);
+            videoFrame->data = new uint8_t[info.size];
+            memcpy(videoFrame->data, outputBuffer + info.offset, info.size);
             videoFrame->width = width;
             videoFrame->height = height;
             videoFrame->format = 0; // YUV420p

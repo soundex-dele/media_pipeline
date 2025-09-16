@@ -1,11 +1,16 @@
 package com.example.videoplayer;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.provider.MediaStore;
@@ -16,6 +21,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.example.videoplayer.databinding.ActivityMainBinding;
 
@@ -23,6 +29,8 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String TAG = "VideoPlayer";
     private static final int REQUEST_PICK_VIDEO = 1;
+    private static final int REQUEST_STORAGE_PERMISSION = 100;
+    private static final int REQUEST_MEDIA_PERMISSION = 101;
 
     private ActivityMainBinding binding;
     private SurfaceView surfaceView;
@@ -40,10 +48,85 @@ public class MainActivity extends AppCompatActivity {
         binding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
 
+        // 检查并请求存储权限
+        checkAndRequestStoragePermission();
+        
         // 初始化视频播放器
         initVideoPlayer();
         // 初始化UI组件
         initUI();
+    }
+    
+    /**
+     * 检查并请求存储权限
+     */
+    private void checkAndRequestStoragePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Android 13及以上版本，请求媒体权限
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) 
+                    != PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) 
+                    != PackageManager.PERMISSION_GRANTED) {
+                
+                ActivityCompat.requestPermissions(this, 
+                    new String[]{
+                        Manifest.permission.READ_MEDIA_VIDEO,
+                        Manifest.permission.READ_MEDIA_IMAGES
+                    },
+                    REQUEST_MEDIA_PERMISSION);
+            }
+        } else {
+            // Android 12及以下版本，请求存储权限
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) 
+                    != PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) 
+                    != PackageManager.PERMISSION_GRANTED) {
+                
+                ActivityCompat.requestPermissions(this, 
+                    new String[]{
+                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    },
+                    REQUEST_STORAGE_PERMISSION);
+            }
+        }
+    }
+    
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        
+        if (requestCode == REQUEST_STORAGE_PERMISSION || requestCode == REQUEST_MEDIA_PERMISSION) {
+            boolean allPermissionsGranted = true;
+            for (int result : grantResults) {
+                if (result != PackageManager.PERMISSION_GRANTED) {
+                    allPermissionsGranted = false;
+                    break;
+                }
+            }
+            
+            if (!allPermissionsGranted) {
+                Toast.makeText(this, "需要存储权限才能播放和保存视频文件", Toast.LENGTH_LONG).show();
+                // 如果用户拒绝了权限，可以考虑再次请求或禁用相关功能
+            }
+        }
+    }
+    
+    /**
+     * 检查是否已授予存储权限
+     */
+    private boolean hasStoragePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) 
+                    == PackageManager.PERMISSION_GRANTED &&
+                   ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) 
+                    == PackageManager.PERMISSION_GRANTED;
+        } else {
+            return ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) 
+                    == PackageManager.PERMISSION_GRANTED &&
+                   ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) 
+                    == PackageManager.PERMISSION_GRANTED;
+        }
     }
 
     private void initUI() {
@@ -154,6 +237,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void openVideoFile() {
+        if (!hasStoragePermission()) {
+            // 如果没有权限，先请求权限
+            checkAndRequestStoragePermission();
+            return;
+        }
+        
         Intent intent = new Intent(Intent.ACTION_PICK, MediaStore.Video.Media.EXTERNAL_CONTENT_URI);
         startActivityForResult(intent, REQUEST_PICK_VIDEO);
     }

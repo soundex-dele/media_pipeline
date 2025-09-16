@@ -48,7 +48,10 @@ private:
 
   // 输入端口
   Port<VideoFrame> inputPort;
-  
+  GLuint yTexture; // Y纹理
+  GLuint uTexture; // U纹理
+  GLuint vTexture; // V纹理
+
   // OpenGL ES相关成员
   EGLDisplay eglDisplay;       // EGL显示
   EGLSurface eglSurface;       // EGL表面

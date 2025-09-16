@@ -38,7 +38,7 @@ void Port<T>::deliver(const std::shared_ptr<T> &frame) {
 }
 
 template<typename T>
-void Port<T>::setDataSink(std::shared_ptr<DataSink> sink) {
+void Port<T>::setDataSink(DataSink* sink) {
     dataSink_ = sink;
 }
 
